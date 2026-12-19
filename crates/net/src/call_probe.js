@@ -10,7 +10,11 @@
     } catch (_) {}
   };
   const signalFields = /call|rtc|voip|ring|zenon|handoff|transfer|conference|participant|device/i;
-  const signalWords = /(?:rtc|call|ring|zenon|voip|handoff|transfer|conference|participant|device|active|ongoing|connected|answered|joined|ringing)/i;
+  const signalTerms = new Set(["rtc", "call", "ring", "zenon", "voip", "handoff", "transfer", "conference", "participant", "device", "active", "ongoing", "connected", "answered", "joined", "ringing"]);
+  const safeSignalWords = (text) => {
+    const parts = String(text).match(/[A-Z]+(?=[A-Z][a-z]|\b)|[A-Z]?[a-z]+|\d+/g) || [];
+    return [...new Set(parts.filter((part) => signalTerms.has(part.toLowerCase())))];
+  };
   const reportedSignals = new Set();
   let signalReports = 0;
   const reportSignal = (key, text) => {
@@ -22,7 +26,9 @@
   const safeEndpoint = (url) => {
     try {
       const u = new URL(String(url), location.href);
-      if (!/(^|\.)instagram\.com$|(^|\.)facebook\.com$|(^|\.)fbcdn\.net$/.test(u.hostname)) return "";
+      if (!/(^|\.)instagram\.com$/.test(u.hostname)) {
+        return /(^|\.)facebook\.com$|(^|\.)fbcdn\.net$/.test(u.hostname) ? `${u.hostname}/<non-api>` : "";
+      }
       const path = u.pathname
         .replace(/\/direct\/t\/[^/]+/g, "/direct/t/:thread")
         .replace(/\/\d{5,}(?=\/|$)/g, "/:id");
@@ -62,9 +68,7 @@
     try {
       data = JSON.parse(raw);
     } catch {
-      const words = [...new Set(raw.match(/[A-Za-z_][A-Za-z0-9_./-]{0,80}/g) || [])]
-        .filter((word) => signalWords.test(word))
-        .slice(0, 12);
+      const words = safeSignalWords(raw).slice(0, 12);
       if (words.length) reportSignal(`${source}:${words.join("|")}`, `${source} tokens ${words.join(" ")}`);
       return;
     }
@@ -254,6 +258,25 @@
         post(`${m}: not loaded (${e.message.slice(0, 60)})`);
       }
     }
+    const describeCallModule = (name) => {
+      try {
+        const mod = req(name);
+        const descriptors = Object.getOwnPropertyDescriptors(mod || {});
+        const summary = Object.entries(descriptors).filter(([, d]) => "value" in d).slice(0, 20).map(([key, d]) => {
+          if (typeof d.value === "function") {
+            const methods = d.value.prototype ? Object.getOwnPropertyNames(d.value.prototype).filter((x) => x !== "constructor").slice(0, 10) : [];
+            return `${key}${methods.length ? `(${methods.join("/")})` : ""}`;
+          }
+          return `${key}:${typeof d.value}`;
+        }).join(",");
+        post(`[call module] ${name} exports ${summary || "-"}`);
+      } catch {
+        post(`[call module] ${name} not loaded`);
+      }
+    };
+    for (const name of ["ZenonCallWindowController", "ZenonCallInviteModel", "ZenonParentCallsManager", "RTWebCallWindowOpener", "delegateZenonCallInviteModel", "PolarisIncomingCall.react", "ZenonDGWTransportChannelStatus", "ZenonMQTTTransportChannelStatus"]) {
+      describeCallModule(name);
+    }
     try {
       const T = req("IGDTypingIndicatorTransformer");
       const orig = T.transformIGDTypingPayload;
@@ -282,7 +305,6 @@
 
   // Instagram sockets: only call-related field/state tokens, never message payloads.
   const WS = window.WebSocket;
-  const words = (s) => [...new Set(s.match(/[A-Za-z_/]*(?:rtc|call|ring|zenon|voip|handoff|transfer|conference|participant|device|active|ongoing|connected|answered|joined)[A-Za-z_]*/gi) || [])].slice(0, 12);
   const Hooked = function (url, protocols) {
     const ws = protocols === undefined ? new WS(url) : new WS(url, protocols);
     const endpoint = safeEndpoint(url);
@@ -295,7 +317,7 @@
         const before = signalReports;
         inspectSignalData(`socket ${endpoint}`, s);
         if (signalReports === before) {
-          const w = words(s);
+          const w = safeSignalWords(s).slice(0, 12);
           if (w.length) reportSignal(`socket:${endpoint}:${w.join("|")}`, `socket ${endpoint} tokens ${w.join(" ")}`);
         }
       });
