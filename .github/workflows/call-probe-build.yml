@@ -1,0 +1,33 @@
+name: call-probe-build
+
+on:
+  push:
+    branches:
+      - fix/issue-7-ongoing-call
+    paths:
+      - crates/net/src/call_probe.js
+      - .github/workflows/call-probe-build.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - name: Build app
+        run: cargo build --release --locked -p app
+      - name: Build installer
+        run: cargo build --release --locked -p setup
+      - uses: actions/upload-artifact@v4
+        with:
+          name: taqueria-call-probe-installer
+          path: target/release/taqueria-setup.exe
+          if-no-files-found: error
+          retention-days: 3

@@ -262,14 +262,21 @@
       try {
         const mod = req(name);
         const descriptors = Object.getOwnPropertyDescriptors(mod || {});
-        const summary = Object.entries(descriptors).filter(([, d]) => "value" in d).slice(0, 20).map(([key, d]) => {
+        const summary = Object.entries(descriptors).filter(([key, d]) => "value" in d && !["length", "name", "prototype", "displayName"].includes(key)).slice(0, 20).map(([key, d]) => {
           if (typeof d.value === "function") {
             const methods = d.value.prototype ? Object.getOwnPropertyNames(d.value.prototype).filter((x) => x !== "constructor").slice(0, 10) : [];
             return `${key}${methods.length ? `(${methods.join("/")})` : ""}`;
           }
           return `${key}:${typeof d.value}`;
         }).join(",");
-        post(`[call module] ${name} exports ${summary || "-"}`);
+        const methods = [];
+        let proto = typeof mod === "function" ? mod.prototype : null;
+        for (let depth = 0; proto && depth < 4; depth++, proto = Object.getPrototypeOf(proto)) {
+          for (const [key, d] of Object.entries(Object.getOwnPropertyDescriptors(proto))) {
+            if (key !== "constructor" && typeof d.value === "function") methods.push(`${depth}:${key}`);
+          }
+        }
+        post(`[call module] ${name} exports ${summary || "-"}; methods ${methods.slice(0, 30).join(",") || "-"}`);
       } catch {
         post(`[call module] ${name} not loaded`);
       }
