@@ -212,13 +212,14 @@ pub fn init(cx: &mut App) {
 }
 
 fn apply(e: CallEvent, cx: &mut App) {
+    let ongoing_thread = match &e {
+        CallEvent::Ongoing { thread_fbid, .. } if cx.global::<Call>().phase == Phase::Idle => cx.global::<Data>().0.thread_for_fbid(thread_fbid),
+        _ => None,
+    };
     let c = cx.global_mut::<Call>();
     match e {
-        CallEvent::Ongoing { thread_fbid, video } => {
-            if c.phase != Phase::Idle {
-                return;
-            }
-            if let Some(thread) = cx.global::<Data>().0.thread_for_fbid(&thread_fbid) {
+        CallEvent::Ongoing { video, .. } => {
+            if let Some(thread) = ongoing_thread {
                 c.phase = Phase::Ongoing;
                 c.ongoing_thread = Some(thread);
                 c.ongoing_video = video;
