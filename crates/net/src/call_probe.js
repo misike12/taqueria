@@ -9,7 +9,95 @@
       window.chrome.webview.postMessage({ type: "probe", text: String(text).slice(0, 400) });
     } catch (_) {}
   };
-  post(`page ${location.host}${location.pathname}`);
+  const signalFields = /call|rtc|voip|ring|zenon|handoff|transfer|conference|participant|device/i;
+  const signalWords = /(?:rtc|call|ring|zenon|voip|handoff|transfer|conference|participant|device|active|ongoing|connected|answered|joined|ringing)/i;
+  const reportedSignals = new Set();
+  let signalReports = 0;
+  const reportSignal = (key, text) => {
+    if (signalReports >= 100 || reportedSignals.has(key)) return;
+    reportedSignals.add(key);
+    signalReports++;
+    post(text);
+  };
+  const safeEndpoint = (url) => {
+    try {
+      const u = new URL(String(url), location.href);
+      if (!/(^|\.)instagram\.com$|(^|\.)facebook\.com$|(^|\.)fbcdn\.net$/.test(u.hostname)) return "";
+      const path = u.pathname
+        .replace(/\/direct\/t\/[^/]+/g, "/direct/t/:thread")
+        .replace(/\/\d{5,}(?=\/|$)/g, "/:id");
+      return `${u.hostname}${path}`;
+    } catch {
+      return "";
+    }
+  };
+  const operationName = (url, body) => {
+    const sources = [];
+    try {
+      sources.push(new URL(String(url), location.href).searchParams);
+    } catch {}
+    if (typeof body === "string" || body instanceof URLSearchParams) {
+      try {
+        sources.push(new URLSearchParams(String(body)));
+      } catch {}
+    }
+    for (const params of sources) {
+      for (const key of ["fb_api_req_friendly_name", "operationName", "queryName", "query_name"]) {
+        const value = params.get(key);
+        if (value && /^[\w.-]{1,100}$/.test(value)) return value;
+      }
+    }
+    if (typeof body === "string") {
+      try {
+        const value = JSON.parse(body);
+        const name = value && (value.operationName || value.queryName);
+        if (typeof name === "string" && /^[\w.-]{1,100}$/.test(name)) return name;
+      } catch {}
+    }
+    return "";
+  };
+  const inspectSignalData = (source, raw) => {
+    if (typeof raw !== "string" || raw.length > 1_000_000) return;
+    let data;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      const words = [...new Set(raw.match(/[A-Za-z_][A-Za-z0-9_./-]{0,80}/g) || [])]
+        .filter((word) => signalWords.test(word))
+        .slice(0, 12);
+      if (words.length) reportSignal(`${source}:${words.join("|")}`, `${source} tokens ${words.join(" ")}`);
+      return;
+    }
+
+    const fields = new Set();
+    const states = new Set();
+    let visited = 0;
+    const walk = (value, inSignalField = false, depth = 0) => {
+      if (++visited > 3000 || depth > 16 || value == null) return;
+      if (Array.isArray(value)) {
+        for (const item of value) walk(item, inSignalField, depth + 1);
+        return;
+      }
+      if (typeof value !== "object") return;
+      for (const [key, child] of Object.entries(value)) {
+        const relevant = inSignalField || signalFields.test(key);
+        if (signalFields.test(key)) fields.add(key);
+        if (relevant && typeof child === "string" && /^(active|ongoing|connected|answered|joined|ringing|transferring|idle|none|true|false)$/i.test(child)) {
+          states.add(child.toLowerCase());
+        } else if (relevant && typeof child === "boolean") {
+          states.add(`${key}=${child}`);
+        }
+        walk(child, relevant, depth + 1);
+      }
+    };
+    walk(data);
+    if (fields.size || states.size) {
+      const summary = [...fields].slice(0, 20).join(",") || "-";
+      const status = [...states].slice(0, 12).join(",") || "-";
+      reportSignal(`${source}:${summary}:${status}`, `${source} fields ${summary}; states ${status}`);
+    }
+  };
+  post(`page ${safeEndpoint(location.href) || location.host}`);
 
   const md = navigator.mediaDevices;
   if (md && md.getUserMedia) {
@@ -43,9 +131,16 @@
   // Instagram opens calls in a new tab: log the URL and load it here instead, so this script keeps watching.
   const open = window.open;
   window.open = function (url, ...rest) {
-    post(`window.open ${url}`);
-    if (/call/i.test(String(url))) {
-      location.href = url;
+    let target = String(url);
+    try {
+      const u = new URL(target, location.href);
+      target = u.href;
+      post(`window.open ${safeEndpoint(target)} query keys ${[...u.searchParams.keys()].join(",")}`);
+    } catch {
+      post("window.open unparsed URL");
+    }
+    if (/call/i.test(target)) {
+      location.href = target;
       return window;
     }
     return open.call(window, url, ...rest);
@@ -59,13 +154,14 @@
     }
   };
   const CALLISH = /call|mute|unmute|camera|video|end|hang|answer|accept|decline|microphone|mic|screen|join|ring|speaker/i;
+  const safeLabel = (label) => String(label || "").split(/\s+/).map((word) => CALLISH.test(word) ? word : "<redacted>").join(" ");
   const scan = () => {
     document.querySelectorAll("[aria-label]").forEach((el) => {
       const l = el.getAttribute("aria-label") || "";
-      if (CALLISH.test(l)) once(`l:${el.tagName}:${l}`, `label <${el.tagName.toLowerCase()}> "${l}"`);
+      if (CALLISH.test(l)) once(`l:${el.tagName}:${l}`, `label <${el.tagName.toLowerCase()}> "${safeLabel(l)}"`);
     });
     document.querySelectorAll('[role="dialog"],[role="alertdialog"]').forEach((d) => {
-      const head = [...d.querySelectorAll("[aria-label]")].map((b) => b.getAttribute("aria-label")).filter((l) => CALLISH.test(l)).join(" | ");
+      const head = [...d.querySelectorAll("[aria-label]")].map((b) => b.getAttribute("aria-label")).filter((l) => CALLISH.test(l)).map(safeLabel).join(" | ");
       if (head) once(`d:${head}`, `dialog with buttons: ${head}`);
     });
     const v = [...document.querySelectorAll("video")];
@@ -78,46 +174,47 @@
   }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-label"] });
   setInterval(scan, 3000);
 
-  // Which requests a page makes: path plus the GraphQL operation or Bloks app name, nothing else.
-  if (location.pathname.startsWith("/your_activity") || location.pathname.startsWith("/direct/t/")) {
-    const name = (body) => {
-      const s = typeof body === "string" ? body : body instanceof URLSearchParams ? body.toString() : "";
-      const m = s.match(/fb_api_req_friendly_name=([^&]+)/) || s.match(/bk_client_context|app_id=([^&]+)/);
-      return m ? decodeURIComponent(m[1] || m[0]) : "";
-    };
-    const XO = XMLHttpRequest.prototype.open, XS = XMLHttpRequest.prototype.send;
-    XMLHttpRequest.prototype.open = function (method, url) {
-      this.__u = `${method} ${String(url).split("?")[0]}`;
-      return XO.apply(this, arguments);
-    };
-    XMLHttpRequest.prototype.send = function (body) {
-      post(`xhr ${this.__u} ${name(body)}`);
-      // The chat query's exact variables and doc id (digits masked).
-      const b = typeof body === "string" ? body : body instanceof URLSearchParams ? body.toString() : "";
-      if (b.includes("IGDThreadDetailQuery")) {
-        const q = new URLSearchParams(b);
-        const v = JSON.parse(q.get("variables") || "{}");
-        Object.entries(v).forEach(([k, x]) => post(`detail var ${k.replace("__relay_internal__pv__", "pv:")}=${JSON.stringify(x).replace(/[0-9]{5,}/g, "N")}`));
-      }
-      return XS.apply(this, arguments);
-    };
-    const F = window.fetch;
-    window.fetch = function (input, init) {
-      const full = String(input && input.url ? input.url : input);
-      const u = full.split("?")[0];
-      post(`fetch ${u.replace(location.origin, "")} ${name(init && init.body)}`);
-      // Bloks: the app id and parameter names (values of params masked to their length).
-      if (u.includes("wbloks")) {
-        post(`wbloks query ${full.split("?")[1] || ""}`);
-        const b = init && init.body;
-        const s = typeof b === "string" ? b : b instanceof URLSearchParams ? b.toString() : b instanceof FormData ? [...b.keys()].join("&") : String(b);
-        post(`wbloks body keys ${s.split("&").map((kv) => kv.split("=")[0]).join(",")}`);
-        const params = new URLSearchParams(s).get("params");
-        if (params) post(`wbloks params ${params.replace(/[0-9]{6,}/g, "N").slice(0, 380)}`);
-      }
-      return F.apply(this, arguments);
-    };
-  }
+  // Observe existing Instagram API traffic without logging query values, message text, or identifiers.
+  const XO = XMLHttpRequest.prototype.open, XS = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function (method, url) {
+    this.__lumenProbeUrl = String(url);
+    this.__lumenProbeMethod = method;
+    return XO.apply(this, arguments);
+  };
+  XMLHttpRequest.prototype.send = function (body) {
+    const endpoint = safeEndpoint(this.__lumenProbeUrl);
+    if (endpoint) {
+      const op = operationName(this.__lumenProbeUrl, body);
+      reportSignal(`xhr:${this.__lumenProbeMethod}:${endpoint}:${op}`, `xhr ${this.__lumenProbeMethod} ${endpoint}${op ? ` op=${op}` : ""}`);
+      this.addEventListener("load", () => {
+        try {
+          const response = this.responseType === "json" ? JSON.stringify(this.response) : this.responseText;
+          inspectSignalData(`xhr response ${endpoint}`, response);
+        } catch {}
+      }, { once: true });
+    }
+    return XS.apply(this, arguments);
+  };
+  const F = window.fetch;
+  window.fetch = function (input, init) {
+    const full = String(input && input.url ? input.url : input);
+    const endpoint = safeEndpoint(full);
+    const body = init && init.body;
+    if (endpoint) {
+      const op = operationName(full, body);
+      reportSignal(`fetch:${endpoint}:${op}`, `fetch ${endpoint}${op ? ` op=${op}` : ""}`);
+    }
+    const result = F.apply(this, arguments);
+    if (endpoint) {
+      Promise.resolve(result).then((response) => {
+        try {
+          if (!/json/i.test(response.headers.get("content-type") || "")) return;
+          response.clone().text().then((text) => inspectSignalData(`fetch response ${endpoint}`, text)).catch(() => {});
+        } catch {}
+      }).catch(() => {});
+    }
+    return result;
+  };
 
   // DM thread layout: the computed style of text bubbles (numbers and keywords, never the text).
   const bubbles = () => {
@@ -183,19 +280,24 @@
     }
   }, 9000);
 
-  // Chat socket: only call-ish identifiers (topic and field names), never payload text.
+  // Instagram sockets: only call-related field/state tokens, never message payloads.
   const WS = window.WebSocket;
-  const words = (s) => [...new Set(s.match(/[A-Za-z_/]*(?:rtc|call|ring|zenon|voip|typing|presence|activ)[A-Za-z_]*/gi) || [])].slice(0, 12);
+  const words = (s) => [...new Set(s.match(/[A-Za-z_/]*(?:rtc|call|ring|zenon|voip|handoff|transfer|conference|participant|device|active|ongoing|connected|answered|joined)[A-Za-z_]*/gi) || [])].slice(0, 12);
   const Hooked = function (url, protocols) {
     const ws = protocols === undefined ? new WS(url) : new WS(url, protocols);
-    if (String(url).includes("edge-chat")) {
+    const endpoint = safeEndpoint(url);
+    if (endpoint) {
       ws.addEventListener("message", async (e) => {
         let buf = e.data;
         if (buf instanceof Blob) buf = await buf.arrayBuffer();
-        if (!(buf instanceof ArrayBuffer)) return;
-        const s = new TextDecoder("latin1").decode(buf);
-        const w = words(s);
-        if (w.length) post(`socket ${buf.byteLength}B: ${w.join(" ")}`);
+        const s = typeof buf === "string" ? buf : buf instanceof ArrayBuffer ? new TextDecoder("latin1").decode(buf) : "";
+        if (!s) return;
+        const before = signalReports;
+        inspectSignalData(`socket ${endpoint}`, s);
+        if (signalReports === before) {
+          const w = words(s);
+          if (w.length) reportSignal(`socket:${endpoint}:${w.join("|")}`, `socket ${endpoint} tokens ${w.join(" ")}`);
+        }
       });
     }
     return ws;
