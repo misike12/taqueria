@@ -85,21 +85,51 @@
 
   // Incoming calls: Instagram's ring dialog (buttons "Join Call" / "Decline Call", phase-0 capture).
   // taqueria shows its own ring card and answers through these buttons.
-  const button = (label) => document.querySelector(`[aria-label="${label}"]`);
+  const normalized = (value) => String(value || "").toLowerCase().replace(/\s+/g, " ").trim();
+  const anyButton = (wants, elements = document.querySelectorAll("[aria-label]")) => {
+    for (const e of elements) if (wants.has(normalized(e.getAttribute("aria-label")))) return e;
+    return null;
+  };
+  const button = (label) => anyButton(new Set([normalized(label)]));
+  const joinLabels = new Set(["Join Call", "Join"].map(normalized));
+  const ongoingLabels = new Set(["Return to call", "Switch to call", "Take over call", "Transfer call", ...joinLabels].map(normalized));
   let ringing = false;
+  let ongoingKey = "";
   setInterval(() => {
-    const join = button("Join Call");
-    if (join && !ringing) {
+    const callButtons = document.querySelectorAll("[aria-label]");
+    const join = anyButton(joinLabels, callButtons);
+    const dialog = join && join.closest('[role="dialog"],[role="alertdialog"]');
+    const incoming = !!dialog || normalized(join && join.getAttribute("aria-label")) === "join call";
+    if (incoming && !ringing) {
       ringing = true;
-      const dialog = join.closest('[role="dialog"],[role="alertdialog"]') || join.parentElement;
-      const caller = ((dialog && dialog.innerText) || "").split("\n").map((l) => l.trim()).find((l) => l) || "";
+      const caller = ((dialog || join.parentElement)?.innerText || "").split("\n").map((l) => l.trim()).find((l) => l) || "";
       // The dialog says what kind of call it is ("…video call…" / "…audio call…").
-      const video = /video/i.test((dialog && dialog.innerText) || "");
+      const video = /video/i.test((dialog || join.parentElement)?.innerText || "");
       post({ type: "call", ringing: caller.slice(0, 80), video });
-    } else if (!join && ringing) {
+    } else if (!incoming && ringing) {
       ringing = false;
       post({ type: "call", ringEnded: true });
     }
+    let key = "";
+    if (!incoming) {
+      const ongoing = anyButton(ongoingLabels, callButtons);
+      if (ongoing) {
+        const anchor = document.querySelector('a[href*="/call/"],[href*="/call/"]');
+        const href = anchor && (anchor.getAttribute("href") || anchor.href);
+        if (href) {
+          try {
+            const u = new URL(href, location.href);
+            const thread = u.searchParams.get("ig_thread_id");
+            if (thread && /^\d+$/.test(thread)) {
+              const video = u.searchParams.get("has_video") === "true" || /video/i.test(normalized(ongoing.getAttribute("aria-label")));
+              key = `${thread}:${video}`;
+              if (key !== ongoingKey) post({ type: "call", ongoing: true, thread, video });
+            }
+          } catch {}
+        }
+      }
+    }
+    ongoingKey = key;
   }, 500);
   window.__lumenAnswer = (yes) => {
     const b = button(yes ? "Join Call" : "Decline Call");
@@ -159,8 +189,12 @@
   // Joining opens the call in a new tab: hand its URL to taqueria's hidden call webview instead.
   const nativeOpen = window.open;
   window.open = function (url, ...rest) {
-    if (/\/call\//.test(String(url))) {
-      post({ type: "call", open: String(url) });
+    let callUrl = String(url);
+    try { callUrl = new URL(callUrl, location.href).href; } catch {}
+    if (/\/call(?:\/|\?)/.test(callUrl)) {
+      let thread = "";
+      try { thread = new URL(callUrl).searchParams.get("ig_thread_id") || ""; } catch {}
+      post({ type: "call", open: callUrl, ...(thread ? { ongoing: true, thread, video: callUrl.includes("has_video=true") } : {}) });
       return window;
     }
     return nativeOpen.call(window, url, ...rest);

@@ -824,6 +824,10 @@ impl DataSource for InstagramDataSource {
         self.reg.lock().unwrap().threads.iter().find(|(_, t)| t.one_to_one == Some(user)).map(|(&id, _)| id)
     }
 
+    fn thread_for_fbid(&self, fbid: &str) -> Option<u64> {
+        self.reg.lock().unwrap().threads.iter().find(|(_, t)| t.fbid == fbid).map(|(&id, _)| id)
+    }
+
     fn set_like(&self, post: &Post, on: bool) -> Result<(), String> {
         self.client.set_like(&self.media_pk(post)?, on)
     }

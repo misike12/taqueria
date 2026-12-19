@@ -91,6 +91,8 @@ pub enum Event {
 pub enum CallEvent {
     /// Someone is calling you (Instagram's ring dialog appeared); `caller` is its text.
     Ringing { caller: String, video: bool },
+    /// An already ongoing call was found on another device or chat client.
+    Ongoing { thread_fbid: String, video: bool },
     /// The ring dialog went away (answered elsewhere, declined, or the caller hung up).
     RingEnded,
     /// The call page's phase: "precall", "connecting", "connected", "reconnecting", "failed", "ended".

@@ -9,14 +9,27 @@
     } catch (_) {}
   };
   const find = (label) => {
-    const want = label.toLowerCase();
+    const want = label.toLowerCase().replace(/\s+/g, " ").trim();
     for (const e of document.querySelectorAll("[aria-label]")) {
-      if ((e.getAttribute("aria-label") || "").toLowerCase() === want) return e;
+      const got = (e.getAttribute("aria-label") || "").toLowerCase().replace(/\s+/g, " ").trim();
+      if (got === want) return e;
+    }
+    return null;
+  };
+  const findAny = (labels) => {
+    for (const label of labels) {
+      const exact = find(label);
+      if (exact) return exact;
+    }
+    const wants = labels.map((label) => label.toLowerCase().replace(/\s+/g, " ").trim());
+    for (const e of document.querySelectorAll("[aria-label]")) {
+      const got = (e.getAttribute("aria-label") || "").toLowerCase().replace(/\s+/g, " ").trim();
+      if (wants.some((want) => got.includes(want))) return e;
     }
     return null;
   };
   const click = (label) => {
-    const e = find(label);
+    const e = Array.isArray(label) ? findAny(label) : find(label);
     // Labels can sit on an <svg> (no .click()); a bubbling click reaches the button's handler.
     if (e) (e.closest('[role="button"],button') || e).dispatchEvent(new MouseEvent("click", { bubbles: true }));
     return !!e;
@@ -301,7 +314,9 @@
   let speaking = "";
   const hold = new Map();
   setInterval(() => {
-    if (start && (click("Start call") || click("Join call") || click("Join"))) {
+    // A call already in progress has Join/Continue/Switch/Transfer variants instead of Start.
+    // Try them in priority order so opening on phone/another platform can take over the call.
+    if (start && click(["Start call", "Join call", "Join Call", "Join", "Continue", "Switch to call", "Return to call", "Take over call", "Transfer call", "Accept call"])) {
       start = false;
       setState("connecting");
     } else if (!state && find("Start call")) {

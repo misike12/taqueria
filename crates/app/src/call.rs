@@ -34,6 +34,8 @@ pub enum Phase {
     Idle,
     /// Someone is calling you.
     Incoming,
+    /// Instagram reports a call already active in this chat on another device.
+    Ongoing,
     /// "Sicnorped": you stopped the ring without answering. Instagram still rings them; you can
     /// still Join or Decline until they give up.
     Ignored,
@@ -68,6 +70,9 @@ pub struct Call {
     me_decoding: bool,
     /// The incoming call is a video call (Instagram's ring dialog says so).
     pub incoming_video: bool,
+    /// An active call found on another device, for the matching taqueria chat.
+    pub ongoing_thread: Option<u64>,
+    pub ongoing_video: bool,
     /// Panel layout: the focused tile (0 you, 1 them), hide tiles without video, and the panel's
     /// height (dragged by its bottom edge; drag = (pointer y, height) at mouse-down).
     focus: Option<usize>,
@@ -209,6 +214,19 @@ pub fn init(cx: &mut App) {
 fn apply(e: CallEvent, cx: &mut App) {
     let c = cx.global_mut::<Call>();
     match e {
+        CallEvent::Ongoing { thread_fbid, video } => {
+            if c.phase != Phase::Idle {
+                return;
+            }
+            if let Some(thread) = cx.global::<Data>().0.thread_for_fbid(&thread_fbid) {
+                c.phase = Phase::Ongoing;
+                c.ongoing_thread = Some(thread);
+                c.ongoing_video = video;
+                c.thread = Some(thread);
+                c.group = false;
+                c.name = if video { "Ongoing video call" } else { "Ongoing call" }.into();
+            }
+        }
         CallEvent::Ringing { caller, video } if c.phase == Phase::Idle => {
             c.phase = Phase::Incoming;
             c.name = caller;
@@ -626,6 +644,22 @@ pub fn start(cx: &mut App, thread: &Thread) {
     cx.refresh_windows();
 }
 
+/// Join a call Instagram reports as already active on another device.
+pub fn join(cx: &mut App, thread: &Thread) {
+    if cx.global::<Call>().ongoing_thread != Some(thread.id) {
+        return;
+    }
+    crate::budget::trim(cx, "call starting");
+    let data = cx.global::<Data>().0.clone();
+    if let Err(e) = data.call_start(thread, cx.global::<Call>().ongoing_video) {
+        return crate::shell::toast(cx, "Couldn't join the call", e, 3);
+    }
+    let c = cx.global_mut::<Call>();
+    c.phase = Phase::Connecting;
+    c.ongoing_thread = None;
+    cx.refresh_windows();
+}
+
 /// Sicnorp: stop ringing here, answer nothing. Instagram's ring dialog stays open on its side, so
 /// the caller keeps ringing and Join / Decline still work from the strip.
 pub fn ignore(cx: &mut App) {
@@ -691,6 +725,7 @@ fn status(c: &Call) -> String {
     match c.phase {
         Phase::Incoming if c.incoming_video => "Incoming video call…".into(),
         Phase::Incoming => "Incoming audio call…".into(),
+        Phase::Ongoing => "Call in progress on another device".into(),
         Phase::Ignored => "Still ringing".into(),
         Phase::Outgoing => "Calling…".into(),
         Phase::Connecting => "Connecting…".into(),
@@ -826,6 +861,28 @@ pub fn panel(thread: u64, pane_w: f32, in_popout: bool, window: &mut Window, cx:
     let c = cx.try_global::<Call>()?;
     if c.phase == Phase::Idle || c.thread != Some(thread) || elsewhere(c, in_popout) {
         return None;
+    }
+    if c.phase == Phase::Ongoing {
+        let t = theme(cx).clone();
+        let name = c.name.clone();
+        return Some(
+            div()
+                .id("ongoing-call-panel")
+                .w_full()
+                .h(px(72.))
+                .flex_shrink_0()
+                .px(px(16.))
+                .bg(t.surface1)
+                .border_b_1()
+                .border_color(t.border_subtle)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .child(face(c.user, 40., false, window, cx))
+                .child(div().flex_1().flex().flex_col().child(div().type_style(Type::BodyStrong).text_color(t.text).child(name)).child(div().type_style(Type::Caption).text_color(t.text_secondary).child("On another device")))
+                .into_any_element(),
+        );
     }
     let t = theme(cx).clone();
     let me = user(cx, 0).username.to_string();

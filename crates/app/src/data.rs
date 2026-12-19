@@ -119,6 +119,10 @@ pub trait DataSource: Send + Sync + 'static {
     fn thread_for_user(&self, _user: u64) -> Option<u64> {
         None
     }
+    /// The 1:1 or group conversation behind an Instagram thread fbid.
+    fn thread_for_fbid(&self, _fbid: &str) -> Option<u64> {
+        None
+    }
     /// People, hashtags and places for a search-box query.
     fn search(&self, query: &str) -> SearchHits {
         SearchHits { users: self.search_users(query), ..Default::default() }

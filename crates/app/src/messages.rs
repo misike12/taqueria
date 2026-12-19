@@ -3575,7 +3575,10 @@ impl MessagesView {
             )
             .when(!is_draft(p.thread.id), |d| {
                 let thread = p.thread.clone();
-                d.child(IconButton::new("call-start", "phone").side(24.).color(t.text).tooltip("Start voice call").on_click(move |_, _, cx| crate::call::start(cx, &thread)))
+                let ongoing = cx.global::<crate::call::Call>().ongoing_thread == Some(p.thread.id);
+                d.child(IconButton::new("call-start", "phone").side(24.).color(if ongoing { t.success } else { t.text }).tooltip(if ongoing { "Join ongoing call" } else { "Start voice call" }).on_click(move |_, _, cx| {
+                    if ongoing { crate::call::join(cx, &thread) } else { crate::call::start(cx, &thread) }
+                }))
             })
             .child(IconButton::new("info", "info").side(24.).color(t.text).tooltip("Conversation information").on_click(cx.listener(|this, _, window, cx| {
                 this.details = Some(!this.details_shown(window));

@@ -433,6 +433,11 @@ fn call_event(v: &serde_json::Value) -> Option<CallEvent> {
     if let Some(caller) = v["ringing"].as_str() {
         return Some(CallEvent::Ringing { caller: caller.to_owned(), video: v["video"].as_bool() == Some(true) });
     }
+    if v["ongoing"].as_bool() == Some(true) {
+        if let Some(thread_fbid) = v["thread"].as_str().filter(|s| s.bytes().all(|b| b.is_ascii_digit()) && !s.is_empty()) {
+            return Some(CallEvent::Ongoing { thread_fbid: thread_fbid.to_owned(), video: v["video"].as_bool() == Some(true) });
+        }
+    }
     // Frame-rate diagnostics from call.js (per second: frames from the track, frames sent, ms per JPEG).
     if v["fps"].is_object() {
         let f = &v["fps"];
@@ -668,8 +673,14 @@ unsafe fn setup_realtime(c: &ICoreWebView2Controller, env: &ICoreWebView2Environ
                             let v: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
                             eprintln!("[net] call from inbox page: {}", if v["ringing"].is_string() { "ringing" } else if v["ringEnded"].is_boolean() { "ring ended" } else { "open" });
                             // Joining from the ring dialog: open its call page in our hidden call webview.
-                            if let Some(url) = v["open"].as_str().filter(|u| u.starts_with("https://www.instagram.com/call/")) {
+                            if let Some(url) = v["open"].as_str().filter(|u| u.contains("/call/") || u.contains("/call?")) {
                                 let url = url.to_owned();
+                                if let Some(thread) = v["thread"].as_str().filter(|s| s.bytes().all(|b| b.is_ascii_digit()) && !s.is_empty()) {
+                                    with_host(|h| (h.on_event)(Event::Call(CallEvent::Ongoing {
+                                        thread_fbid: thread.to_owned(),
+                                        video: v["video"].as_bool() == Some(true),
+                                    })));
+                                }
                                 with_host(|h| open_call(h, url, true));
                             } else if let Some(e) = call_event(&v) {
                                 with_host(|h| (h.on_event)(Event::Call(e)));
